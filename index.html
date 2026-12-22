@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MangoFetch</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body data-token="__BOOKMARK_TOKEN__">
+  <main>
+    <header>
+      <span class="mark" aria-hidden="true">●</span>
+      <h1>MangoFetch</h1>
+      <span class="connected">Local server connected</span>
+    </header>
+    <section id="setup">
+      <h2>One-click downloads</h2>
+      <p>Drag both links to your browser's bookmarks bar. Click one on a YouTube video or a dedicated playlist page to download from an in-page status popup.</p>
+      <div class="bookmark">
+        <a id="video" class="bookmark-link" draggable="true">MangoFetch Video</a>
+        <button data-copy="video" type="button">Copy bookmark</button>
+        <p>Highest available video and audio quality, with English subtitles when available.</p>
+      </div>
+      <div class="bookmark">
+        <a id="audio" class="bookmark-link audio" draggable="true">MangoFetch Audio</a>
+        <button data-copy="audio" type="button">Copy bookmark</button>
+        <p>High-quality MP3 with cover art and metadata.</p>
+      </div>
+      <p id="copy-message" role="status" aria-live="polite"></p>
+      <p>If your browser prompts for YouTube to access the loopback or local network on the first click, allow it to connect to MangoFetch.</p>
+      <details>
+        <summary>Download folders</summary>
+        <dl>
+          <dt>Videos</dt><dd id="video-path">Loading…</dd>
+          <dt>Music</dt><dd id="audio-path">Loading…</dd>
+        </dl>
+      </details>
+    </section>
+    <section id="download" hidden>
+      <p id="mode" class="eyebrow">DOWNLOAD</p>
+      <h2 id="state" role="status">Sending download request…</h2>
+      <div id="progress" class="progress" hidden><div id="bar"></div></div>
+      <p id="position"></p>
+      <p id="message" class="message" aria-live="polite"></p>
+      <p id="destination"></p>
+      <a class="back" href="/">Bookmark setup</a>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,16 @@
+MangoFetch creates both bookmarklets when the local server starts.
+
+Run Install.bat or MangoFetch.bat to open the local setup page. Drag MangoFetch Video and
+MangoFetch Audio into your bookmarks bar, or use the Copy bookmark buttons to
+replace existing bookmarks.
+
+The new bookmarklets include an installation-specific key and automatically
+use the configured port. Keep the .bookmark-token file if you move the app.
+
+The new bookmarks show a floating download status box directly on YouTube.
+Replace previous bookmarks with these updated ones. A modern browser may
+request loopback network permission for YouTube on the first click.
+
+Click either bookmark on a video page to download that video alone.
+Click it on a dedicated youtube.com/playlist?list=... page to download the
+whole playlist in the chosen format.

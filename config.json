@@ -1,0 +1,5 @@
+{
+  "port": 8000,
+  "audio_path": "downloads/Music",
+  "video_path": "downloads/Videos"
+}
