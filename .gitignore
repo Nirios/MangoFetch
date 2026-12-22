@@ -1,0 +1,7 @@
+.vscode
+.venv/
+.bookmark-token
+__pycache__/
+MangoFetch.log*
+downloads/
+config.json.new
