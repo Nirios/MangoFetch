@@ -17,8 +17,8 @@ from urllib.request import urlopen
 
 SOURCE = Path(__file__).resolve().parent
 FILES = (
-    "MangoFetch.py", "app.js", "index.html", "style.css", "bookmarklet.txt",
-    "Install.bat", "install.py", "MangoFetch.bat", "Setup.bat", "README.md",
+    "MangoFetch.py", "MangoFetch_video.py", "app.js", "index.html", "style.css", "bookmarklet.txt",
+    "Install.bat", "install.py", "MangoFetch.bat", "Setup.bat", "README.md", "LICENSE",
 )
 
 TASK_PREPARE = r"""

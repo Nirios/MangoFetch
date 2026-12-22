@@ -74,6 +74,8 @@ def normalize_download_url(value):
 
 def build_command(config, url, mode, is_playlist=False):
     if importlib.util.find_spec("yt_dlp") is None:
+        if mode == "video":
+            raise RuntimeError("Run Install.bat or Setup.bat to install MangoFetch's multi-track downloader.")
         executable = shutil.which("yt-dlp")
         if not executable:
             raise RuntimeError("yt-dlp is missing. Run Setup.bat, then restart MangoFetch.")
@@ -82,7 +84,8 @@ def build_command(config, url, mode, is_playlist=False):
         python = Path(sys.executable)
         if python.name.lower() == "pythonw.exe":
             python = python.with_name("python.exe")
-        command = [str(python), "-m", "yt_dlp"]
+        command = ([str(python), str(ROOT / "MangoFetch_video.py")]
+                   if mode == "video" else [str(python), "-m", "yt_dlp"])
 
     ffmpeg_dir = config.get("ffmpeg_dir")
     if ffmpeg_dir:
@@ -127,7 +130,11 @@ def build_command(config, url, mode, is_playlist=False):
                     "--audio-quality", "0", "--embed-thumbnail", "--embed-metadata",
                     "--sponsorblock-remove", "music_offtopic"]
     else:
-        command += ["-f", "bv*+ba/b", "--embed-subs", "--sub-langs", "en.*"]
+        command += ["--audio-multistreams", "--merge-output-format", "mkv", "--remux-video", "mkv",
+                    "--embed-metadata", "--write-subs", "--write-auto-subs", "--embed-subs",
+                    "--sub-langs", "all,-live_chat", "--sub-format", "vtt/best",
+                    "--convert-subs", "srt", "--compat-options", "no-keep-subs",
+                    "--extractor-args", "youtube:skip=translated_subs"]
     return command + ["--", url]
 
 

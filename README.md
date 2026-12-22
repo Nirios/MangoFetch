@@ -27,7 +27,7 @@ and run Install.bat again.
 
 | Favorite | Download |
 |---|---|
-| MangoFetch Video | Best available video and audio quality, with English subtitles when available. |
+| MangoFetch Video | Best available video, the best version of each distinct audio track, and all creator-provided subtitles and original automatic captions when available. |
 | MangoFetch Audio | High-quality MP3 with available cover art and metadata. |
 
 Click either favorite while watching a YouTube video.
@@ -44,7 +44,10 @@ connect to MangoFetch.
 
 Audio mode uses yt-dlp's best available audio source, converts it to high-quality
 MP3 and removes identified non-music sections using SponsorBlock. Video mode
-preserves the selected source quality and uses a compatible output container.
+preserves the selected source quality in an MKV file, with selectable audio
+languages (including descriptive tracks when available) and subtitles.
+Automatic translations are excluded; the original automatic captions are
+embedded alongside creator-provided subtitles.
 
 ## Download folders
 
@@ -107,6 +110,7 @@ MangoFetch uses [yt-dlp](https://github.com/yt-dlp/yt-dlp),
 ## Source files
 
 - `MangoFetch.py` — local web server and download queue.
+- `MangoFetch_video.py` — selection and embedding of multiple audio and subtitle tracks.
 - `app.js`, `index.html`, `style.css` — bookmark generator and status interface.
 - `Install.bat`, `install.py` — Windows installer and per-user background startup.
 - `MangoFetch.bat`, `Setup.bat` — open the setup page or repair/update the installation.
