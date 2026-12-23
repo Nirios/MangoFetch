@@ -2,6 +2,7 @@
 
 const byId = id => document.getElementById(id);
 let folders = {};
+let defaultFolders = {};
 
 function youtubePopup(mode, base, key) {
     const allowed = ["https://www.youtube.com", "https://youtube.com", "https://m.youtube.com",
@@ -173,6 +174,101 @@ async function getJSON(url, options) {
     return data;
 }
 
+function adminJSON(path, payload) {
+    const headers = {"X-MangoFetch-Key": document.body.dataset.token};
+    if (payload === undefined) {
+        return getJSON(path, {headers});
+    }
+    return getJSON(path, {
+        method: "POST",
+        headers: {...headers, "Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+    });
+}
+
+function showFolders(paths) {
+    folders = paths;
+    byId("video-path").value = paths.video_path;
+    byId("audio-path").value = paths.audio_path;
+}
+
+async function loadSettings() {
+    try {
+        const settings = await adminJSON("/api/settings");
+        showFolders(settings.folders);
+        defaultFolders = settings.defaults;
+        byId("save-folders").disabled = false;
+        byId("default-folders").disabled = false;
+        byId("stop-app").disabled = false;
+        const toggle = byId("startup-toggle");
+        toggle.checked = settings.startup.enabled;
+        toggle.disabled = !settings.startup.available;
+        if (!settings.startup.available) {
+            byId("startup-message").textContent = settings.startup.error ||
+                "Startup control is available after installing through Install.bat.";
+        }
+    } catch (error) {
+        byId("folder-message").textContent = error.message;
+    }
+}
+
+byId("folder-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = byId("save-folders");
+    button.disabled = true;
+    try {
+        const data = await adminJSON("/api/settings", {
+            video_path: byId("video-path").value,
+            audio_path: byId("audio-path").value
+        });
+        showFolders(data.folders);
+        byId("folder-message").textContent = "Saved. New downloads will use these folders.";
+    } catch (error) {
+        byId("folder-message").textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+});
+
+byId("default-folders").addEventListener("click", () => {
+    byId("video-path").value = defaultFolders.video_path;
+    byId("audio-path").value = defaultFolders.audio_path;
+    byId("folder-message").textContent = "Windows folders filled in. Click Save folders to apply.";
+});
+
+byId("startup-toggle").addEventListener("change", async event => {
+    const toggle = event.target;
+    const desired = toggle.checked;
+    toggle.disabled = true;
+    try {
+        const data = await adminJSON("/api/startup", {enabled: desired});
+        toggle.checked = data.startup.enabled;
+        byId("startup-message").textContent = toggle.checked ? "Startup enabled." : "Startup disabled.";
+    } catch (error) {
+        toggle.checked = !desired;
+        byId("startup-message").textContent = error.message;
+    } finally {
+        toggle.disabled = false;
+    }
+});
+
+byId("stop-app").addEventListener("click", async () => {
+    const button = byId("stop-app");
+    button.disabled = true;
+    try {
+        await adminJSON("/api/stop", {});
+        byId("connected").textContent = "Server stopped";
+        byId("connected").className = "offline";
+        byId("service-message").textContent = "MangoFetch stopped. Run MangoFetch.bat to start it again.";
+        for (const id of ["save-folders", "default-folders", "startup-toggle"]) {
+            byId(id).disabled = true;
+        }
+    } catch (error) {
+        byId("service-message").textContent = error.message;
+        button.disabled = false;
+    }
+});
+
 function showJob() {
     byId("setup").hidden = true;
     byId("download").hidden = false;
@@ -226,9 +322,7 @@ async function poll(jobId) {
 
 async function start() {
     try {
-        folders = await getJSON("/api/config");
-        byId("video-path").textContent = folders.video_path;
-        byId("audio-path").textContent = folders.audio_path;
+        showFolders(await getJSON("/api/config"));
     } catch (error) {
         byId("copy-message").textContent = error.message;
     }
@@ -255,6 +349,8 @@ async function start() {
     } else if (existing) {
         showJob();
         await poll(existing);
+    } else {
+        await loadSettings();
     }
 }
 

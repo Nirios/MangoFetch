@@ -22,10 +22,21 @@ button { background: #343838; color: #f1eee8; }
 button:hover { background: #454949; }
 a:focus-visible, button:focus-visible { outline: 2px solid #ffb638; outline-offset: 3px; }
 #copy-message { min-height: 24px; font-size: 14px; }
-details { border-top: 1px solid #3c4141; padding-top: 16px; }
-summary { cursor: pointer; font-size: 14px; color: #f1eee8; }
-dt { color: #c1c6c1; font-size: 13px; margin: 12px 0 4px; }
-dd { margin: 0; overflow-wrap: anywhere; }
+.settings-section { border-top: 1px solid #3c4141; padding-top: 6px; margin-top: 18px; }
+.settings-section h2 { font-size: 21px; margin-bottom: 16px; }
+#folder-form label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; color: #f1eee8; }
+#folder-form input { width: 100%; padding: 10px 12px; border: 1px solid #4a5050; border-radius: 8px; background: #171a1a; color: #f1eee8; font: inherit; font-size: 14px; }
+#folder-form input:focus { outline: 2px solid #ffb638; outline-offset: 1px; }
+.setting-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 13px; }
+button.primary { background: #ffb638; color: #221805; font-weight: 700; }
+button.primary:hover { background: #ffc859; }
+button:disabled, input:disabled { opacity: .55; cursor: default; }
+.setting-message { font-size: 13px; overflow-wrap: anywhere; }
+.setting-message:empty { display: none; }
+.service-controls { border-top: 1px solid #3c4141; margin-top: 20px; padding-top: 16px; }
+.toggle-label { display: flex; align-items: center; gap: 9px; font-size: 14px; margin-bottom: 14px; cursor: pointer; }
+.toggle-label input { width: 18px; height: 18px; accent-color: #ffb638; margin: 0; }
+.offline { margin-left: auto; font-size: 12px; color: #ff9a86; }
 .eyebrow { font-size: 12px; color: #ffb638; font-weight: 700; letter-spacing: .08em; margin-top: 28px; }
 .completed { color: #a7e4c2; }
 .failed { color: #ff9a86; }

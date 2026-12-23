@@ -3,6 +3,7 @@ import hmac
 import importlib.util
 import json
 import logging
+import os
 import queue
 import re
 import secrets
@@ -17,6 +18,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
+
+from MangoFetch_windows import default_download_paths, set_startup, startup_status
 
 
 ROOT = Path(__file__).resolve().parent
@@ -35,15 +38,35 @@ def load_config(path):
     port = config.get("port")
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("port must be a number between 1 and 65535")
-    for key in ("audio_path", "video_path"):
-        if not isinstance(config.get(key), str) or not config[key].strip():
-            raise ValueError(f"{key} must be a non-empty path")
-        directory = Path(config[key]).expanduser()
-        if not directory.is_absolute():
-            directory = path.parent / directory
-        directory.mkdir(parents=True, exist_ok=True)
-        config[key] = str(directory.resolve())
+    for key, value in default_download_paths().items():
+        config.setdefault(key, value)
+    config.update(resolve_folders(config, path.parent))
     return config
+
+
+def resolve_folders(values, base, require_absolute=False):
+    folders = {}
+    for key in ("audio_path", "video_path"):
+        value = values.get(key)
+        if not isinstance(value, str) or not value.strip() or len(value) > 4096 or "\0" in value:
+            raise ValueError(f"{key} must be a valid folder path.")
+        directory = Path(os.path.expandvars(value.strip())).expanduser()
+        if not directory.is_absolute():
+            if require_absolute:
+                raise ValueError(f"Enter an absolute path for {key.replace('_path', '')}.")
+            directory = base / directory
+        folders[key] = str(directory.resolve())
+    for folder in folders.values():
+        Path(folder).mkdir(parents=True, exist_ok=True)
+    return folders
+
+
+def downloader_environment(config):
+    env = os.environ.copy()
+    directories = config.get("ffmpeg_dirs") or []
+    if directories:
+        env["PATH"] = os.pathsep.join([*directories, env.get("PATH", "")])
+    return env
 
 
 def normalize_download_url(value):
@@ -94,7 +117,9 @@ def build_command(config, url, mode, is_playlist=False):
         ffprobe = Path(ffmpeg_dir) / ("ffprobe" + suffix)
         ffmpeg_available = ffmpeg.is_file() and ffprobe.is_file()
     else:
-        ffmpeg_available = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+        executable_path = downloader_environment(config).get("PATH")
+        ffmpeg_available = bool(shutil.which("ffmpeg", path=executable_path)
+                                and shutil.which("ffprobe", path=executable_path))
     if not ffmpeg_available:
         raise RuntimeError("MangoFetch cannot find FFmpeg or FFprobe. Run Install.bat to repair the installation.")
 
@@ -144,6 +169,7 @@ class DownloadQueue:
         self.jobs = {}
         self.lock = threading.Lock()
         self.pending = queue.Queue()
+        self.accepting = True
         threading.Thread(target=self.worker, daemon=True).start()
 
     def submit(self, url, mode):
@@ -152,11 +178,34 @@ class DownloadQueue:
         url, is_playlist = normalize_download_url(url)
         job_id = str(uuid.uuid4())
         with self.lock:
+            if not self.accepting:
+                raise RuntimeError("MangoFetch is stopping.")
             self.jobs[job_id] = {"url": url, "mode": mode, "is_playlist": is_playlist,
                                  "state": "queued",
                                  "message": "Playlist waiting to start" if is_playlist else "Waiting to start"}
-            self.pending.put(job_id)
+            self.pending.put((job_id, self.config.copy()))
         return job_id
+
+    def folders(self):
+        with self.lock:
+            return {key: self.config[key] for key in ("audio_path", "video_path")}
+
+    def save_folders(self, values, config_path):
+        folders = resolve_folders(values, config_path.parent, require_absolute=True)
+        with self.lock:
+            updated = {**self.config, **folders}
+            pending = config_path.with_name(config_path.name + ".new")
+            pending.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+            pending.replace(config_path)
+            self.config.update(folders)
+        return folders
+
+    def request_stop(self):
+        with self.lock:
+            if any(job["state"] in ACTIVE_STATES for job in self.jobs.values()):
+                return False
+            self.accepting = False
+            return True
 
     def update(self, job_id, **changes):
         with self.lock:
@@ -174,17 +223,18 @@ class DownloadQueue:
 
     def worker(self):
         while True:
-            job_id = self.pending.get()
+            job_id, job_config = self.pending.get()
             self.update(job_id, state="downloading", message="Starting yt-dlp...")
             job = self.status(job_id)
             try:
-                command = build_command(self.config, job["url"], job["mode"], job["is_playlist"])
+                command = build_command(job_config, job["url"], job["mode"], job["is_playlist"])
                 last_error = ""
                 last_line = ""
                 item_label = ""
                 with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
-                                      text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+                                      text=True, env=downloader_environment(job_config),
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
                     for line in process.stdout:
                         line = line.strip()
                         if line:
@@ -227,6 +277,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def valid_key(self, token):
         return isinstance(token, str) and hmac.compare_digest(token.encode(), self.server.token.encode())
+
+    def admin_allowed(self, require_origin=True):
+        origin = self.headers.get("Origin")
+        return (self.local_host()
+                and (origin == "http://" + self.headers["Host"] or (not require_origin and origin is None))
+                and self.valid_key(self.headers.get(KEY_HEADER)))
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 < length <= 16384:
+            raise ValueError("Invalid request length")
+        data = json.loads(self.rfile.read(length))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid request")
+        return data
 
     def respond(self, code, body="", content_type="text/plain; charset=utf-8",
                 cors_origin=None, preflight_method=None):
@@ -298,13 +363,26 @@ class Handler(BaseHTTPRequestHandler):
             content_type = "text/javascript" if request.path.endswith(".js") else "text/css"
             self.respond(200, (ROOT / request.path[1:]).read_bytes(), content_type + "; charset=utf-8")
         elif request.path == "/api/config":
-            self.json_response(200, {key: self.server.config[key] for key in ("audio_path", "video_path")})
+            self.json_response(200, self.server.downloads.folders())
+        elif request.path == "/api/settings":
+            if not self.admin_allowed(require_origin=False):
+                self.json_response(403, {"error": "Forbidden"})
+                return
+            try:
+                startup = startup_status(ROOT)
+            except (OSError, ValueError, RuntimeError) as error:
+                startup = {"available": False, "enabled": False, "error": str(error)}
+            self.json_response(200, {"folders": self.server.downloads.folders(),
+                                     "defaults": default_download_paths(), "startup": startup})
         elif request.path == "/api/health":
-            self.json_response(200, {"app": "MangoFetch"})
+            self.json_response(200, {"app": "MangoFetch", "controls": True})
         else:
             self.respond(404, "Not found")
 
     def do_POST(self):
+        if self.path in ("/api/settings", "/api/startup", "/api/stop"):
+            self.post_admin()
+            return
         origin = self.headers.get("Origin")
         cors = self.youtube_origin()
         if not self.local_host() or (origin != "http://" + self.headers["Host"] and not cors):
@@ -320,12 +398,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(415, {"error": "Expected a JSON request"}, cors)
             return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384:
-                raise ValueError("Invalid request length")
-            data = json.loads(self.rfile.read(length))
-            if not isinstance(data, dict):
-                raise ValueError("Invalid request")
+            data = self.read_json()
             token = self.headers.get(KEY_HEADER) if cors else (self.headers.get(KEY_HEADER) or data.get("token"))
             if not self.valid_key(token):
                 self.json_response(403, {"error": "Bookmark expired. Drag the new bookmarks from this page."})
@@ -334,8 +407,43 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError) as error:
             self.json_response(400, {"error": str(error)}, cors)
             return
+        except RuntimeError as error:
+            self.json_response(409, {"error": str(error)}, cors)
+            return
         self.json_response(202, {"id": job_id}, cors)
 
+    def post_admin(self):
+        if not self.admin_allowed():
+            self.json_response(403, {"error": "Forbidden"})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.json_response(415, {"error": "Expected a JSON request"})
+            return
+        try:
+            data = self.read_json()
+            if self.path == "/api/settings":
+                if set(data) != {"audio_path", "video_path"}:
+                    raise ValueError("Only download folder settings can be changed here.")
+                folders = self.server.downloads.save_folders(data, self.server.config_path)
+                self.json_response(200, {"folders": folders})
+            elif self.path == "/api/startup":
+                if set(data) != {"enabled"} or type(data["enabled"]) is not bool:
+                    raise ValueError("Invalid startup setting.")
+                self.json_response(200, {"startup": set_startup(ROOT, data["enabled"])})
+            else:
+                if data:
+                    raise ValueError("Invalid stop request.")
+                if not self.server.downloads.request_stop():
+                    self.json_response(409, {"error": "Wait for the download queue to finish before stopping."})
+                    return
+                try:
+                    self.json_response(200, {"stopped": True})
+                finally:
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+        except (ValueError, UnicodeError) as error:
+            self.json_response(400, {"error": str(error)})
+        except (OSError, RuntimeError) as error:
+            self.json_response(500, {"error": str(error)})
 
 def load_token(path):
     if path.exists():
@@ -385,6 +493,7 @@ def main():
             port = server.server_address[1]
             server.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
             server.config = config
+            server.config_path = args.config.resolve()
             server.token = token
             server.downloads = DownloadQueue(config)
             LOG.info("MangoFetch is running at %s", address)

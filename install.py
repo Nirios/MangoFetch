@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -12,13 +11,18 @@ import tempfile
 import time
 import webbrowser
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from MangoFetch_dependencies import ensure_dependencies, find_ffmpeg, find_runtime, refresh_path
+from MangoFetch_windows import default_download_paths, startup_status, task_command
 
 
 SOURCE = Path(__file__).resolve().parent
 FILES = (
     "MangoFetch.py", "MangoFetch_video.py", "app.js", "index.html", "style.css", "bookmarklet.txt",
-    "Install.bat", "install.py", "MangoFetch.bat", "Setup.bat", "README.md", "LICENSE",
+    "MangoFetch_windows.py", "MangoFetch_dependencies.py",
+    "Install.bat", "install.py", "MangoFetch.bat", "Setup.bat", "Stop.bat", "README.md", "LICENSE",
 )
 
 TASK_PREPARE = r"""
@@ -64,6 +68,7 @@ $app = Join-Path $root 'MangoFetch.py'
 $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute $exe -Argument ('"' + $app + '" --background') -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$trigger.Enabled = $env:MANGOFETCH_STARTUP_ENABLED -eq 'true'
 $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $definition = New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'MangoFetch local media downloader, started at sign-in.'
@@ -111,108 +116,6 @@ def install_root():
     return Path(os.environ["LOCALAPPDATA"]) / "MangoFetch"
 
 
-def task_command(script, root, port):
-    env = dict(os.environ, MANGOFETCH_INSTALL_ROOT=str(root), MANGOFETCH_PORT=str(port))
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True, encoding="utf-8", errors="replace", env=env,
-    )
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "Task Scheduler failed.")
-    return result.stdout.strip()
-
-
-def refresh_path():
-    """Make newly installed WinGet commands visible in this installer process."""
-    import winreg
-
-    values = [os.environ.get("PATH", "")]
-    for hive, key in (
-        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-        (winreg.HKEY_CURRENT_USER, r"Environment"),
-    ):
-        try:
-            with winreg.OpenKey(hive, key) as handle:
-                values.append(os.path.expandvars(winreg.QueryValueEx(handle, "Path")[0]))
-        except OSError:
-            pass
-    values += [str(Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Links"),
-               str(Path(os.environ["ProgramFiles"]) / "WinGet" / "Links")]
-    os.environ["PATH"] = os.pathsep.join(dict.fromkeys(
-        item for value in values for item in value.split(os.pathsep) if item
-    ))
-
-
-def binary_candidates(name, package):
-    found = shutil.which(name + ".exe")
-    if found:
-        yield Path(found)
-    for folder in (Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet",
-                   Path(os.environ["ProgramFiles"]) / "WinGet"):
-        alias = folder / "Links" / (name + ".exe")
-        if alias.is_file():
-            yield alias
-        for package_dir in (folder / "Packages").glob(package + "_*"):
-            yield from package_dir.rglob(name + ".exe")
-
-
-def program_version(path, flag):
-    try:
-        result = subprocess.run([str(path), flag], capture_output=True, encoding="utf-8",
-                                errors="replace", timeout=10)
-        if result.returncode == 0:
-            return result.stdout
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    return ""
-
-
-def find_ffmpeg():
-    for ffmpeg in binary_candidates("ffmpeg", "Gyan.FFmpeg"):
-        ffprobe = ffmpeg.with_name("ffprobe.exe")
-        if ffprobe.is_file() and program_version(ffmpeg, "-version") and program_version(ffprobe, "-version"):
-            return ffmpeg.parent
-    return None
-
-
-def find_runtime():
-    for name, package, minimum in (("deno", "DenoLand.Deno", (2, 3)),
-                                   ("node", "OpenJS.NodeJS", (22, 0))):
-        for executable in binary_candidates(name, package):
-            output = program_version(executable, "--version")
-            match = re.search(r"^(?:deno |v)(\d+)\.(\d+)", output, re.MULTILINE)
-            if match and tuple(map(int, match.groups())) >= minimum:
-                return name, executable
-    return None
-
-
-def install_package(package):
-    winget = shutil.which("winget.exe")
-    if not winget:
-        raise RuntimeError("WinGet is missing. Install App Installer from Microsoft Store and retry.")
-    print(f"Installing {package} from the WinGet community repository...", flush=True)
-    subprocess.run([winget, "install", "--id", package, "--exact", "--source", "winget",
-                    "--scope", "user", "--silent", "--accept-source-agreements",
-                    "--accept-package-agreements"], check=True)
-    refresh_path()
-
-
-def ensure_dependencies():
-    refresh_path()
-    ffmpeg_dir = find_ffmpeg()
-    if not ffmpeg_dir:
-        install_package("Gyan.FFmpeg")
-        ffmpeg_dir = find_ffmpeg()
-    runtime = find_runtime()
-    if not runtime:
-        install_package("DenoLand.Deno")
-        runtime = find_runtime()
-    if not ffmpeg_dir or not runtime:
-        raise RuntimeError("FFmpeg/FFprobe or a supported JavaScript runtime could not be located.")
-    return {"ffmpeg_dir": str(ffmpeg_dir), "js_runtime": runtime[0],
-            "js_runtime_path": str(runtime[1])}
-
-
 def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         try:
@@ -235,22 +138,53 @@ def app_config(root):
     config_path = root / "config.json"
     if config_path.is_file():
         config = json.loads(config_path.read_text(encoding="utf-8-sig"))
-        if (not isinstance(config, dict) or type(config.get("port")) is not int
-                or not 1 <= config["port"] <= 65535
-                or not all(isinstance(config.get(key), str) and config[key].strip()
-                           for key in ("audio_path", "video_path"))):
+        if not isinstance(config, dict) or type(config.get("port")) is not int or not 1 <= config["port"] <= 65535:
             raise RuntimeError("Existing config.json is invalid. Correct its port and download folders.")
+        for key, value in default_download_paths().items():
+            config.setdefault(key, value)
+        if not all(isinstance(config.get(key), str) and config[key].strip()
+                   for key in ("audio_path", "video_path")):
+            raise RuntimeError("Existing config.json has invalid download folders.")
         return config
-    return {"port": free_port(), "audio_path": str(Path.home() / "Music" / "MangoFetch"),
-            "video_path": str(Path.home() / "Videos" / "MangoFetch")}
+    return {"port": free_port(), **default_download_paths()}
 
 
-def setup_environment(root):
+def downloader_ready(python):
+    test = (
+        "import sys, yt_dlp, yt_dlp_ejs, mutagen; "
+        "assert sys.version_info >= (3, 10); "
+        "yt_dlp.parse_options(['--ignore-config', '--no-plugin-dirs', "
+        "'--js-runtimes', 'node', '--audio-multistreams', '--write-auto-subs', "
+        "'https://www.youtube.com/watch?v=aqz-KE-bpKQ'])"
+    )
+    try:
+        for arguments in (["-I", "-c", test], ["-I", "-m", "pip", "--isolated", "check"]):
+            result = subprocess.run([str(python), *arguments], capture_output=True, timeout=20)
+            if result.returncode:
+                return False
+        return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def setup_environment(root, update=False):
     python = root / ".venv" / "Scripts" / "python.exe"
-    if not python.is_file() or not program_version(python, "--version"):
+    try:
+        usable = subprocess.run(
+            [str(python), "-I", "-c",
+             "import sys, venv, ensurepip; assert sys.version_info >= (3, 10) and sys.prefix != sys.base_prefix"],
+            capture_output=True, timeout=10,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        usable = False
+    if not usable:
         subprocess.run([sys.executable, "-m", "venv", str(root / ".venv")], check=True)
+    if not update and downloader_ready(python):
+        print("Reusing the existing MangoFetch yt-dlp environment.", flush=True)
+        return python
     print("Installing or updating yt-dlp and its dependencies...", flush=True)
-    subprocess.run([str(python), "-m", "pip", "install", "--upgrade", "--pre", "yt-dlp[default]"],
+    subprocess.run([str(python), "-I", "-m", "pip", "--isolated", "--require-virtualenv",
+                    "install", "--upgrade", "--pre", "yt-dlp[default]"],
                    check=True)
     return python
 
@@ -263,6 +197,35 @@ def ready(address):
         return False
 
 
+def stop_dashboard(root, wait=False):
+    config = app_config(root)
+    address = f"http://127.0.0.1:{config['port']}/"
+    if not ready(address):
+        print("MangoFetch is already stopped.")
+        return
+    token = (root / ".bookmark-token").read_text(encoding="ascii").strip()
+    request = Request(address + "api/stop", data=b"{}", headers={
+        "Origin": address.rstrip("/"), "X-MangoFetch-Key": token,
+        "Content-Type": "application/json",
+    }, method="POST")
+    try:
+        with urlopen(request, timeout=10):
+            pass
+    except HTTPError as error:
+        try:
+            message = json.load(error).get("error")
+        except ValueError:
+            message = None
+        raise RuntimeError(message or "The server could not be stopped. Update MangoFetch first.") from error
+    if wait:
+        deadline = time.monotonic() + 15
+        while ready(address) and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if ready(address):
+            raise RuntimeError("MangoFetch did not stop in time.")
+    print("MangoFetch stopped. Run MangoFetch.bat to start it again.")
+
+
 def wait_for_server(address, timeout=20):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -272,26 +235,33 @@ def wait_for_server(address, timeout=20):
     raise RuntimeError("The MangoFetch background server did not start. Check MangoFetch.log.")
 
 
-def install(root):
+def install(root, update_downloader=False):
     root.mkdir(parents=True, exist_ok=True)
     config = app_config(root)
-    config.update(ensure_dependencies())
+    status = startup_status(root)
+    startup_enabled = status["enabled"] if status["available"] else True
+    config.update(ensure_dependencies(root, config))
     port = config["port"]
     address = f"http://127.0.0.1:{port}/"
-    prior_task = task_command(TASK_PREPARE, root, port)
-    if not port_available(port):
-        if prior_task == "running":
-            task_command(TASK_START, root, port)
-        raise RuntimeError(f"Port {port} is already in use. Close the other app or change the port in config.json.")
-    attempted_registration = False
-
+    was_running = ready(address)
     with tempfile.TemporaryDirectory(prefix="mangofetch-backup-") as backup_name:
         backup = Path(backup_name)
         for name in (*FILES, "config.json"):
             if (root / name).is_file():
                 shutil.copy2(root / name, backup / name)
+        prior_task = None
+        attempted_registration = False
+        changed_files = False
         try:
-            setup_environment(root)
+            if was_running:
+                with urlopen(address + "api/health", timeout=2) as response:
+                    if json.load(response).get("controls"):
+                        stop_dashboard(root, wait=True)
+            prior_task = task_command(TASK_PREPARE, root, port)
+            if not port_available(port):
+                raise RuntimeError(f"Port {port} is already in use. Close the other app or change the port in config.json.")
+            setup_environment(root, update=update_downloader)
+            changed_files = True
             if SOURCE.resolve() != root.resolve():
                 for name in FILES:
                     shutil.copy2(SOURCE / name, root / name)
@@ -299,7 +269,7 @@ def install(root):
             pending_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
             pending_config.replace(root / "config.json")
             attempted_registration = True
-            task_command(TASK_REGISTER, root, port)
+            task_command(TASK_REGISTER, root, port, startup_enabled=startup_enabled)
             wait_for_server(address)
             if task_command(TASK_STATE, root, port) != "Running":
                 raise RuntimeError("The scheduled MangoFetch task is not running.")
@@ -309,10 +279,11 @@ def install(root):
                     task_command(TASK_REMOVE if prior_task == "missing" else TASK_STOP, root, port)
                 except RuntimeError as error:
                     print(f"Could not stop the installation's task: {error}", file=sys.stderr)
-            for name in (*FILES, "config.json"):
-                if (backup / name).is_file():
-                    shutil.copy2(backup / name, root / name)
-            if prior_task == "running":
+            if changed_files:
+                for name in (*FILES, "config.json"):
+                    if (backup / name).is_file():
+                        shutil.copy2(backup / name, root / name)
+            if (was_running or prior_task == "running") and not ready(address):
                 try:
                     task_command(TASK_START, root, port)
                 except RuntimeError as error:
@@ -320,7 +291,7 @@ def install(root):
             raise
 
     print(f"Installed to {root}\nMusic: {config['audio_path']}\nVideos: {config['video_path']}")
-    print("MangoFetch will start silently when you sign in to Windows.")
+    print("Automatic Windows startup is " + ("enabled." if startup_enabled else "disabled."))
     webbrowser.open(address)
 
 
@@ -340,6 +311,8 @@ def main():
     parser = argparse.ArgumentParser(description="MangoFetch Windows installer")
     parser.add_argument("--open", action="store_true", help="Start MangoFetch and open its bookmark setup")
     parser.add_argument("--check", action="store_true", help="Report available dependencies without installing")
+    parser.add_argument("--stop", action="store_true", help="Stop MangoFetch when the download queue is idle")
+    parser.add_argument("--update-downloader", action="store_true", help="Update the private yt-dlp environment")
     args = parser.parse_args()
     if os.name != "nt" or sys.version_info < (3, 10):
         print("MangoFetch requires Windows and Python 3.10 or later.", file=sys.stderr)
@@ -347,11 +320,15 @@ def main():
     try:
         if args.check:
             refresh_path()
-            print(f"Python: {sys.version.split()[0]}\nFFmpeg: {find_ffmpeg()}\nJavaScript runtime: {find_runtime()}")
+            root = install_root()
+            config = app_config(root)
+            print(f"Python: {sys.version.split()[0]}\nFFmpeg: {find_ffmpeg(root, config)}\nJavaScript runtime: {find_runtime(root, config)}")
+        elif args.stop:
+            stop_dashboard(install_root(), wait=True)
         elif args.open:
             open_dashboard(install_root())
         else:
-            install(install_root())
+            install(install_root(), update_downloader=args.update_downloader)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"MangoFetch: {error}", file=sys.stderr)
         return 1

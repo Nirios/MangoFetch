@@ -12,7 +12,7 @@
     <header>
       <span class="mark" aria-hidden="true">●</span>
       <h1>MangoFetch</h1>
-      <span class="connected">Local server connected</span>
+      <span id="connected" class="connected">Local server connected</span>
     </header>
     <section id="setup">
       <h2>One-click downloads</h2>
@@ -29,13 +29,29 @@
       </div>
       <p id="copy-message" role="status" aria-live="polite"></p>
       <p>If your browser prompts for YouTube to access the loopback or local network on the first click, allow it to connect to MangoFetch.</p>
-      <details>
-        <summary>Download folders</summary>
-        <dl>
-          <dt>Videos</dt><dd id="video-path">Loading…</dd>
-          <dt>Music</dt><dd id="audio-path">Loading…</dd>
-        </dl>
-      </details>
+      <div class="settings-section">
+        <h2>Settings</h2>
+        <form id="folder-form">
+          <label for="video-path">Video download folder</label>
+          <input id="video-path" name="video_path" type="text" spellcheck="false" required>
+          <label for="audio-path">Music download folder</label>
+          <input id="audio-path" name="audio_path" type="text" spellcheck="false" required>
+          <div class="setting-actions">
+            <button id="save-folders" type="submit" class="primary" disabled>Save folders</button>
+            <button id="default-folders" type="button" disabled>Use Windows folders</button>
+          </div>
+          <p id="folder-message" class="setting-message" role="status"></p>
+        </form>
+        <div class="service-controls">
+          <label class="toggle-label">
+            <input id="startup-toggle" type="checkbox" disabled>
+            Start automatically with Windows
+          </label>
+          <p id="startup-message" class="setting-message" role="status"></p>
+          <button id="stop-app" type="button" disabled>Stop MangoFetch</button>
+          <p id="service-message" class="setting-message" role="status"></p>
+        </div>
+      </div>
     </section>
     <section id="download" hidden>
       <p id="mode" class="eyebrow">DOWNLOAD</p>

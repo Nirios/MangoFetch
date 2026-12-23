@@ -5,3 +5,4 @@ __pycache__/
 MangoFetch.log*
 downloads/
 config.json.new
+tools/
