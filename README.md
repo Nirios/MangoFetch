@@ -1,8 +1,7 @@
 # MangoFetch
 
-Two browser favorites. One click to download a YouTube video, audio track or
-playlist. MangoFetch runs locally on Windows in the background and shows a
-small progress popup directly on YouTube.
+Two browser favorites for downloading video, audio and playlists from sites
+supported by yt-dlp. MangoFetch runs locally on Windows in the background.
 
 ## Install on Windows
 
@@ -39,24 +38,32 @@ and run Install.bat again.
 | MangoFetch Video | Best available video, the best version of each distinct audio track, and all creator-provided subtitles and original automatic captions when available. |
 | MangoFetch Audio | High-quality MP3 with available cover art and metadata. |
 
-Click either favorite while watching a YouTube video.
+Click either favorite on the page you want to download. YouTube videos and
+playlists, individual Vimeo and Bilibili videos, and Twitch clips can show
+progress in a floating popup. If the popup can't connect, use **Review this link in
+MangoFetch**. On other sites, the bookmark opens the local review page with the
+URL and format filled in. You can also use **Paste a media link** on the setup
+page if a browser blocks the bookmarklet.
 
 - A video link such as `youtube.com/watch?v=VIDEO_ID&list=PLAYLIST_ID` downloads only that video.
 - A dedicated `youtube.com/playlist?list=PLAYLIST_ID` page downloads all available playlist entries.
+- For a playlist on another site, review its link and select **Allow a playlist
+  or collection** before confirming the download.
 - Playlist files are saved in their own folder and numbered in playlist order.
 - Click either favorite again to queue more downloads. Downloads run sequentially.
 - The floating status popup shows progress and errors. You can dismiss it without interrupting the download.
 
-On the first use, your browser may ask YouTube for access to apps on your device
-or the loopback network. Allow the site-specific permission so the favorite can
-connect to MangoFetch.
+On the first use of a popup-enabled site, your browser may ask for access to
+apps on your device or the loopback network. Allow it to connect to MangoFetch.
 
-Audio mode uses yt-dlp's best available audio source, converts it to high-quality
-MP3 and removes identified non-music sections using SponsorBlock. Video mode
+Audio mode uses yt-dlp's best available audio source and converts it to MP3.
+On YouTube it also removes identified non-music sections using SponsorBlock. Video mode
 preserves the selected source quality in an MKV file, with selectable audio
 languages (including descriptive tracks when available) and subtitles.
 Automatic translations are excluded; the original automatic captions are
-embedded alongside creator-provided subtitles.
+embedded alongside creator-provided subtitles on YouTube. Available formats,
+audio tracks and subtitles depend on the site's [yt-dlp extractor](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
+Download media you own or have permission to save.
 
 ## Download folders
 
@@ -82,8 +89,7 @@ adopt the corrected defaults.
   any missing dependencies.
   Complete any active downloads first.
 - To update the application itself, download a newer ZIP and run its Install.bat.
-  There is no need to replace the favorites when the port and installation key
-  stay the same.
+  Replace your two favorites from the setup page once to get multi-site support.
 - The setup page has a **Start automatically with Windows** toggle. The installer
   preserves this preference on updates.
 - Use **Stop MangoFetch** on the setup page or run **Stop.bat** to stop the
@@ -103,12 +109,10 @@ application folder.
 The installer creates a per-user installation in `%LOCALAPPDATA%\MangoFetch`,
 with yt-dlp and its EJS dependencies in a dedicated Python virtual environment.
 A limited-privilege Windows scheduled task starts the local server with Pythonw
-at sign-in. The server listens on the loopback interface only. Download requests
-require an installation-specific key and a validated YouTube video or playlist
-URL. Browser requests are restricted to the configured local origin and the
-allowlisted HTTPS YouTube origins. Settings, startup and stop requests require
-the private key and the exact local web origin. YouTube and other external
-sites cannot use those management controls.
+at sign-in. The server listens on the loopback interface only. The popup uses
+download keys scoped to allowlisted HTTPS origins and media links. The review
+page confirms other public URLs and uses named yt-dlp extractors. Settings,
+startup and stop requests require the local page's key and exact origin.
 
 Do not share your installed `.bookmark-token` file or generated bookmark code.
 Every fresh installation creates its own key.

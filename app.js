@@ -4,11 +4,27 @@ const byId = id => document.getElementById(id);
 let folders = {};
 let defaultFolders = {};
 
-function youtubePopup(mode, base, key) {
-    const allowed = ["https://www.youtube.com", "https://youtube.com", "https://m.youtube.com",
-        "https://music.youtube.com", "https://youtu.be"];
-    if (!allowed.includes(location.origin)) {
-        alert("Open a YouTube video first.");
+function mediaBookmark(mode, base, popupKeys) {
+    if (!["http:", "https:"].includes(location.protocol)) {
+        alert("Open a video, audio or playlist page first.");
+        return;
+    }
+
+    const url = location.href;
+    const key = popupKeys[location.origin];
+    const requestId = key ? crypto.randomUUID() : null;
+    const review = new URLSearchParams({url, mode});
+    if (requestId) {
+        review.set("request", requestId);
+    }
+    const localLink = document.createElement("a");
+    localLink.href = base + "/#" + review;
+    localLink.target = "_blank";
+    localLink.rel = "noopener noreferrer";
+    if (!key) {
+        document.documentElement.append(localLink);
+        localLink.click();
+        localLink.remove();
         return;
     }
 
@@ -62,7 +78,10 @@ function youtubePopup(mode, base, key) {
     Object.assign(progress.style, {width: "100%", height: "5px", marginTop: "7px",
         accentColor: "rgb(255, 184, 61)"});
     header.append(title, close);
-    panel.append(header, status, detail, progress);
+    localLink.textContent = "Open MangoFetch";
+    localLink.style.color = "rgb(255, 184, 61)";
+    localLink.hidden = true;
+    panel.append(header, status, detail, progress, localLink);
     shadow.append(panel);
     document.documentElement.append(host);
 
@@ -76,7 +95,8 @@ function youtubePopup(mode, base, key) {
     async function request(path, options = {}) {
         const response = await fetch(base + path, {
             ...options, mode: "cors", credentials: "omit", redirect: "error", cache: "no-store",
-            referrerPolicy: "no-referrer", targetAddressSpace: "loopback", signal: controller.signal,
+            referrerPolicy: "no-referrer", targetAddressSpace: "loopback",
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
             headers: {"X-MangoFetch-Key": key, ...(options.headers || {})}
         });
         const data = await response.json();
@@ -106,13 +126,15 @@ function youtubePopup(mode, base, key) {
     }
 
     async function run() {
+        let jobId;
         try {
             const queued = await request("/api/download", {
                 method: "POST", headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({url: location.href, mode})
+                body: JSON.stringify({url, mode, request_id: requestId})
             });
+            jobId = queued.id;
             while (!controller.signal.aborted) {
-                const job = await request("/api/status?id=" + encodeURIComponent(queued.id));
+                const job = await request("/api/status?id=" + encodeURIComponent(jobId));
                 render(job);
                 if (job.state === "completed" || job.state === "failed") {
                     setTimeout(dismiss, job.state === "completed" ? 8000 : 15000);
@@ -127,18 +149,24 @@ function youtubePopup(mode, base, key) {
             status.textContent = "MangoFetch error";
             status.style.color = "rgb(255, 149, 130)";
             progress.hidden = true;
-            detail.textContent = error instanceof TypeError
-                ? "Check that MangoFetch is running and allow YouTube's loopback network access if prompted."
+            detail.textContent = error instanceof TypeError || error.name === "TimeoutError"
+                ? "Check that MangoFetch is running and allow local network access if prompted."
                 : error.message;
-            setTimeout(dismiss, 15000);
+            if (jobId) {
+                localLink.href = base + "/?job=" + encodeURIComponent(jobId);
+                localLink.textContent = "View download status in MangoFetch";
+            } else {
+                localLink.textContent = "Review this link in MangoFetch";
+            }
+            localLink.hidden = false;
         }
     }
     run();
 }
 
 function bookmarklet(mode) {
-    const source = "void (" + youtubePopup.toString() + ")(" + [
-        mode, location.origin, document.body.dataset.token
+    const source = "void (" + mediaBookmark.toString() + ")(" + [
+        mode, location.origin, JSON.parse(document.body.dataset.popupKeys)
     ].map(value => JSON.stringify(value)).join(",") + ")";
     return "javascript:" + encodeURIComponent(source);
 }
@@ -271,6 +299,7 @@ byId("stop-app").addEventListener("click", async () => {
 
 function showJob() {
     byId("setup").hidden = true;
+    byId("review").hidden = true;
     byId("download").hidden = false;
 }
 
@@ -307,7 +336,7 @@ function render(job) {
 async function poll(jobId) {
     while (true) {
         try {
-            const job = await getJSON("/api/status?id=" + encodeURIComponent(jobId));
+            const job = await adminJSON("/api/status?id=" + encodeURIComponent(jobId));
             render(job);
             if (job.state === "completed" || job.state === "failed") {
                 return;
@@ -320,35 +349,51 @@ async function poll(jobId) {
     }
 }
 
+const request = new URLSearchParams(location.hash.slice(1));
+const existing = new URLSearchParams(location.search).get("job");
+
+byId("review-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = byId("review-submit");
+    const url = byId("media-url").value.trim();
+    const mode = byId("media-mode").value;
+    const playlist = byId("allow-playlist").checked;
+    const requestId = url === request.get("url") && mode === request.get("mode") && !playlist
+        ? request.get("request") : null;
+    button.disabled = true;
+    byId("review-message").textContent = "";
+    try {
+        const data = await adminJSON("/api/download", {url, mode, playlist, request_id: requestId});
+        history.replaceState(null, "", "/?job=" + encodeURIComponent(data.id));
+        showJob();
+        await poll(data.id);
+    } catch (error) {
+        byId("review-message").textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+});
+
 async function start() {
+    if (request.has("url")) {
+        history.replaceState(null, "", "/");
+        byId("media-url").value = request.get("url");
+        byId("media-mode").value = request.get("mode") === "audio" ? "audio" : "video";
+        byId("setup").hidden = true;
+    }
     try {
         showFolders(await getJSON("/api/config"));
     } catch (error) {
         byId("copy-message").textContent = error.message;
     }
-    const request = new URLSearchParams(location.hash.slice(1));
-    const existing = new URLSearchParams(location.search).get("job");
     if (request.has("url")) {
-        showJob();
-        history.replaceState(null, "", "/");
-        try {
-            const data = await getJSON("/api/download", {
-                method: "POST",
-                headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({
-                    url: request.get("url"),
-                    mode: request.get("mode"),
-                    token: request.get("token")
-                })
-            });
-            history.replaceState(null, "", "/?job=" + encodeURIComponent(data.id));
-            await poll(data.id);
-        } catch (error) {
-            showError(error);
-        }
+        byId("review").hidden = false;
     } else if (existing) {
         showJob();
         await poll(existing);
+    } else if (new URLSearchParams(location.search).has("review")) {
+        byId("setup").hidden = true;
+        byId("review").hidden = false;
     } else {
         await loadSettings();
     }

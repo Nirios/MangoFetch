@@ -1,5 +1,6 @@
 import argparse
 import hmac
+import html
 import importlib.util
 import json
 import logging
@@ -25,6 +26,16 @@ from MangoFetch_windows import default_download_paths, set_startup, startup_stat
 ROOT = Path(__file__).resolve().parent
 YOUTUBE_HOSTS = {"www.youtube.com", "youtube.com", "music.youtube.com", "m.youtube.com"}
 YOUTUBE_ORIGINS = {f"https://{host}" for host in YOUTUBE_HOSTS | {"youtu.be"}}
+BILIBILI_HOSTS = {"bilibili.com", "www.bilibili.com"}
+BILIBILI_VIDEO = r"(?:/[a-z]{2}(?:-[a-zA-Z]{2})?)?(/video/(?:[Bb][Vv][A-Za-z0-9]{10}|[Aa][Vv][0-9]+)/?)"
+POPUP_MEDIA = {
+    "https://vimeo.com": r"/[0-9]+/?",
+    "https://www.vimeo.com": r"/[0-9]+/?",
+    "https://clips.twitch.tv": r"/[A-Za-z0-9_-]+/?",
+    "https://www.twitch.tv": r"/[A-Za-z0-9_]+/clip/[A-Za-z0-9_-]+/?",
+    **{f"https://{host}": BILIBILI_VIDEO for host in BILIBILI_HOSTS},
+}
+POPUP_ORIGINS = YOUTUBE_ORIGINS | POPUP_MEDIA.keys()
 KEY_HEADER = "X-MangoFetch-Key"
 ACTIVE_STATES = {"queued", "downloading"}
 LOG = logging.getLogger("MangoFetch")
@@ -69,12 +80,7 @@ def downloader_environment(config):
     return env
 
 
-def normalize_download_url(value):
-    if not isinstance(value, str) or len(value) > 4096:
-        raise ValueError("Open a YouTube video, Short or playlist and try again.")
-    parsed = urlparse(value)
-    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
-        raise ValueError("Open a YouTube video, Short or playlist and try again.")
+def normalize_youtube_url(parsed):
     host = parsed.hostname
     parts = parsed.path.strip("/").split("/")
     if host in YOUTUBE_HOSTS and parsed.path.rstrip("/") == "/playlist":
@@ -95,10 +101,42 @@ def normalize_download_url(value):
     return "https://www.youtube.com/watch?v=" + video_id, False
 
 
-def build_command(config, url, mode, is_playlist=False):
+def normalize_download_url(value, origin=None, playlist=False):
+    if not isinstance(value, str) or not 0 < len(value) <= 4096 or re.search(r"[\s\\\x00-\x1f\x7f]", value):
+        raise ValueError("Enter a valid public web URL.")
+    parsed = urlparse(value)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.port is not None or parsed.netloc.lower() != parsed.hostname):
+        raise ValueError("Use a public HTTP or HTTPS link without credentials or a port.")
+    host = parsed.hostname
+    labels = host.split(".")
+    if (len(labels) < 2 or not re.fullmatch(r"[a-z][a-z0-9-]*", labels[-1])
+            or labels[-1] in {"localhost", "local", "internal", "lan", "home", "test", "invalid"}
+            or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                       for label in labels)):
+        raise ValueError("Use a public website address.")
+    if host in YOUTUBE_HOSTS or host == "youtu.be":
+        if origin and origin not in YOUTUBE_ORIGINS:
+            raise ValueError("Open the link on YouTube or review it in MangoFetch.")
+        url, is_playlist = normalize_youtube_url(parsed)
+        return url, is_playlist, True
+    if origin:
+        pattern = POPUP_MEDIA.get(origin)
+        if (not pattern or origin != f"https://{host}" or parsed.scheme != "https"
+                or not re.fullmatch(pattern, parsed.path)):
+            raise ValueError("Review this link in MangoFetch.")
+    if host in BILIBILI_HOSTS:
+        bilibili_video = re.fullmatch(BILIBILI_VIDEO, parsed.path)
+        if bilibili_video:
+            parsed = parsed._replace(path=bilibili_video[1])
+    return parsed.geturl(), False if origin else playlist, False
+
+
+def build_command(config, url, mode, is_playlist=False, youtube=False):
     if importlib.util.find_spec("yt_dlp") is None:
-        if mode == "video":
-            raise RuntimeError("Run Install.bat or Setup.bat to install MangoFetch's multi-track downloader.")
+        if mode == "video" or not youtube:
+            raise RuntimeError("Run Install.bat or Setup.bat to install MangoFetch's downloader.")
         executable = shutil.which("yt-dlp")
         if not executable:
             raise RuntimeError("yt-dlp is missing. Run Setup.bat, then restart MangoFetch.")
@@ -107,8 +145,12 @@ def build_command(config, url, mode, is_playlist=False):
         python = Path(sys.executable)
         if python.name.lower() == "pythonw.exe":
             python = python.with_name("python.exe")
-        command = ([str(python), str(ROOT / "MangoFetch_video.py")]
-                   if mode == "video" else [str(python), "-m", "yt_dlp"])
+        if mode == "video" or not youtube:
+            command = [str(python), str(ROOT / "MangoFetch_video.py"), mode]
+            if not youtube and not is_playlist:
+                command.append("--mango-single-item")
+        else:
+            command = [str(python), "-m", "yt_dlp"]
 
     ffmpeg_dir = config.get("ffmpeg_dir")
     if ffmpeg_dir:
@@ -134,6 +176,28 @@ def build_command(config, url, mode, is_playlist=False):
     else:
         command += ["--no-playlist"]
         output = "%(title)s.%(ext)s"
+    if youtube:
+        add_youtube_runtime(command, config)
+    else:
+        command += ["--use-extractors", "default,-generic,end"]
+    directory = config[f"{mode}_path"]
+    command += ["-P", directory, "-o", output]
+    if mode == "audio":
+        command += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3",
+                    "--audio-quality", "0", "--embed-thumbnail", "--embed-metadata"]
+        if youtube:
+            command += ["--sponsorblock-remove", "music_offtopic"]
+    else:
+        command += ["--audio-multistreams", "--merge-output-format", "mkv", "--remux-video", "mkv",
+                    "--embed-metadata", "--write-subs", "--write-auto-subs", "--embed-subs",
+                    "--sub-langs", "all,-live_chat,-danmaku", "--sub-format", "vtt/best",
+                    "--convert-subs", "srt", "--compat-options", "no-keep-subs"]
+        if youtube:
+            command += ["--extractor-args", "youtube:skip=translated_subs"]
+    return command + ["--", url]
+
+
+def add_youtube_runtime(command, config):
     runtime = config.get("js_runtime")
     runtime_path = config.get("js_runtime_path")
     if runtime in ("deno", "node") and runtime_path and Path(runtime_path).is_file():
@@ -148,19 +212,6 @@ def build_command(config, url, mode, is_playlist=False):
         if node:
             command += ["--js-runtimes", f"node:{node}"]
 
-    directory = config[f"{mode}_path"]
-    command += ["-P", directory, "-o", output]
-    if mode == "audio":
-        command += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3",
-                    "--audio-quality", "0", "--embed-thumbnail", "--embed-metadata",
-                    "--sponsorblock-remove", "music_offtopic"]
-    else:
-        command += ["--audio-multistreams", "--merge-output-format", "mkv", "--remux-video", "mkv",
-                    "--embed-metadata", "--write-subs", "--write-auto-subs", "--embed-subs",
-                    "--sub-langs", "all,-live_chat", "--sub-format", "vtt/best",
-                    "--convert-subs", "srt", "--compat-options", "no-keep-subs",
-                    "--extractor-args", "youtube:skip=translated_subs"]
-    return command + ["--", url]
 
 
 class DownloadQueue:
@@ -172,15 +223,25 @@ class DownloadQueue:
         self.accepting = True
         threading.Thread(target=self.worker, daemon=True).start()
 
-    def submit(self, url, mode):
-        if mode not in ("audio", "video"):
-            raise ValueError("Choose video or audio.")
-        url, is_playlist = normalize_download_url(url)
-        job_id = str(uuid.uuid4())
+    def submit(self, url, mode, origin=None, playlist=False, request_id=None):
+        if mode not in ("audio", "video") or type(playlist) is not bool:
+            raise ValueError("Choose video or audio and a valid playlist option.")
+        url, is_playlist, youtube = normalize_download_url(url, origin, playlist)
+        if request_id is not None and (not isinstance(request_id, str)
+                or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", request_id)):
+            raise ValueError("Invalid download request ID.")
+        job_id = request_id or str(uuid.uuid4())
         with self.lock:
+            if job_id in self.jobs:
+                existing = self.jobs[job_id]
+                if (url, mode, is_playlist) == (existing["url"], existing["mode"], existing["is_playlist"]) and (
+                        origin is None or origin == existing["origin"]):
+                    return job_id
+                raise ValueError("This download request ID is already in use.")
             if not self.accepting:
                 raise RuntimeError("MangoFetch is stopping.")
             self.jobs[job_id] = {"url": url, "mode": mode, "is_playlist": is_playlist,
+                                 "youtube": youtube, "origin": origin,
                                  "state": "queued",
                                  "message": "Playlist waiting to start" if is_playlist else "Waiting to start"}
             self.pending.put((job_id, self.config.copy()))
@@ -211,11 +272,13 @@ class DownloadQueue:
         with self.lock:
             self.jobs[job_id].update(changes)
 
-    def status(self, job_id):
+    def status(self, job_id, origin=None):
         with self.lock:
             if job_id not in self.jobs:
                 return None
             job = self.jobs[job_id].copy()
+            if origin and origin != job["origin"]:
+                return None
             active = [key for key, value in self.jobs.items() if value["state"] in ACTIVE_STATES]
             if job_id in active:
                 job.update(position=active.index(job_id) + 1, total=len(active))
@@ -227,7 +290,7 @@ class DownloadQueue:
             self.update(job_id, state="downloading", message="Starting yt-dlp...")
             job = self.status(job_id)
             try:
-                command = build_command(job_config, job["url"], job["mode"], job["is_playlist"])
+                command = build_command(job_config, job["url"], job["mode"], job["is_playlist"], job["youtube"])
                 last_error = ""
                 last_line = ""
                 item_label = ""
@@ -271,9 +334,17 @@ class Handler(BaseHTTPRequestHandler):
     def local_host(self):
         return self.headers.get("Host") in self.server.hosts
 
-    def youtube_origin(self):
+    def bookmark_origin(self):
         origin = self.headers.get("Origin")
-        return origin if origin in YOUTUBE_ORIGINS and self.local_host() else None
+        return origin if origin in POPUP_ORIGINS and self.local_host() else None
+
+    def bookmark_key(self, origin):
+        return hmac.digest(self.server.token.encode(), ("bookmark:" + origin).encode(), "sha256").hex()
+
+    def bookmark_allowed(self, origin):
+        key = self.headers.get(KEY_HEADER, "")
+        return (hmac.compare_digest(key.encode(), self.bookmark_key(origin).encode())
+                or (origin in YOUTUBE_ORIGINS and self.valid_key(key)))
 
     def valid_key(self, token):
         return isinstance(token, str) and hmac.compare_digest(token.encode(), self.server.token.encode())
@@ -314,15 +385,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Access-Control-Allow-Methods", preflight_method)
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, " + KEY_HEADER)
                 self.send_header("Access-Control-Max-Age", "300")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            # A bookmark popup can be dismissed while a response is in flight.
+            pass
 
     def json_response(self, code, value, cors_origin=None):
         self.respond(code, json.dumps(value, ensure_ascii=False), "application/json; charset=utf-8",
                      cors_origin=cors_origin)
 
     def do_OPTIONS(self):
-        cors = self.youtube_origin()
+        cors = self.bookmark_origin()
         path = urlparse(self.path).path
         method = {"/api/download": "POST", "/api/status": "GET"}.get(path)
         requested = {name.strip().lower() for name in
@@ -345,19 +420,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         if request.path == "/api/status":
             origin = self.headers.get("Origin")
-            cors = self.youtube_origin()
+            cors = self.bookmark_origin()
             if origin and origin != "http://" + self.headers["Host"] and not cors:
                 self.json_response(403, {"error": "Forbidden"})
                 return
-            if cors and not self.valid_key(self.headers.get(KEY_HEADER)):
+            if not (self.bookmark_allowed(cors) if cors else self.admin_allowed(require_origin=False)):
                 self.json_response(403, {"error": "Bookmark expired. Replace it from MangoFetch."}, cors)
                 return
-            job = self.server.downloads.status(params.get("id", [""])[0])
-            self.json_response(200 if job else 404, job or {"error": "Download not found."}, cors)
+            job = self.server.downloads.status(params.get("id", [""])[0], cors)
+            if job:
+                status = {name: job[name] for name in ("state", "mode", "message", "position", "total")
+                          if name in job}
+                self.json_response(200, status, cors)
+            else:
+                self.json_response(404, {"error": "Download not found."}, cors)
             return
         if request.path == "/":
             page = (ROOT / "index.html").read_text(encoding="utf-8")
             page = page.replace("__BOOKMARK_TOKEN__", self.server.token)
+            keys = {origin: self.bookmark_key(origin) for origin in sorted(POPUP_ORIGINS)}
+            page = page.replace("__POPUP_KEYS__", html.escape(json.dumps(keys), quote=True))
             self.respond(200, page, "text/html; charset=utf-8")
         elif request.path in ("/app.js", "/style.css"):
             content_type = "text/javascript" if request.path.endswith(".js") else "text/css"
@@ -384,14 +466,14 @@ class Handler(BaseHTTPRequestHandler):
             self.post_admin()
             return
         origin = self.headers.get("Origin")
-        cors = self.youtube_origin()
+        cors = self.bookmark_origin()
         if not self.local_host() or (origin != "http://" + self.headers["Host"] and not cors):
             self.json_response(403, {"error": "Forbidden"})
             return
         if self.path != "/api/download":
             self.json_response(404, {"error": "Not found"})
             return
-        if cors and not self.valid_key(self.headers.get(KEY_HEADER)):
+        if not (self.bookmark_allowed(cors) if cors else self.admin_allowed()):
             self.json_response(403, {"error": "Bookmark expired. Replace it from MangoFetch."}, cors)
             return
         if self.headers.get_content_type() != "application/json":
@@ -399,11 +481,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = self.read_json()
-            token = self.headers.get(KEY_HEADER) if cors else (self.headers.get(KEY_HEADER) or data.get("token"))
-            if not self.valid_key(token):
-                self.json_response(403, {"error": "Bookmark expired. Drag the new bookmarks from this page."})
-                return
-            job_id = self.server.downloads.submit(data.get("url"), data.get("mode"))
+            job_id = self.server.downloads.submit(
+                data.get("url"), data.get("mode"), origin=cors,
+                playlist=data.get("playlist", False) if not cors else False,
+                request_id=data.get("request_id"))
         except (ValueError, UnicodeError) as error:
             self.json_response(400, {"error": str(error)}, cors)
             return

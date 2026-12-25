@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
 </head>
-<body data-token="__BOOKMARK_TOKEN__">
+<body data-token="__BOOKMARK_TOKEN__" data-popup-keys="__POPUP_KEYS__">
   <main>
     <header>
       <span class="mark" aria-hidden="true">●</span>
@@ -16,7 +16,7 @@
     </header>
     <section id="setup">
       <h2>One-click downloads</h2>
-      <p>Drag both links to your browser's bookmarks bar. Click one on a YouTube video or a dedicated playlist page to download from an in-page status popup.</p>
+      <p>Drag both links to your bookmarks bar. Click either on a supported media page. When the in-page popup is unavailable, review the link here before downloading.</p>
       <div class="bookmark">
         <a id="video" class="bookmark-link" draggable="true">MangoFetch Video</a>
         <button data-copy="video" type="button">Copy bookmark</button>
@@ -28,7 +28,7 @@
         <p>High-quality MP3 with cover art and metadata.</p>
       </div>
       <p id="copy-message" role="status" aria-live="polite"></p>
-      <p>If your browser prompts for YouTube to access the loopback or local network on the first click, allow it to connect to MangoFetch.</p>
+      <p>If your browser prompts for local network access on a supported site, allow it to connect to MangoFetch. <a href="/?review">Paste a media link</a></p>
       <div class="settings-section">
         <h2>Settings</h2>
         <form id="folder-form">
@@ -52,6 +52,26 @@
           <p id="service-message" class="setting-message" role="status"></p>
         </div>
       </div>
+    </section>
+    <section id="review" hidden>
+      <h2>Review download</h2>
+      <form id="review-form">
+        <label for="media-url">Media URL</label>
+        <input id="media-url" type="url" required maxlength="4096" spellcheck="false">
+        <label for="media-mode">Download as</label>
+        <select id="media-mode">
+          <option value="video">Video</option>
+          <option value="audio">MP3 audio</option>
+        </select>
+        <label class="toggle-label">
+          <input id="allow-playlist" type="checkbox">
+          Allow a playlist or collection
+        </label>
+        <p>On YouTube, only a dedicated playlist link downloads multiple items.</p>
+        <button id="review-submit" class="primary" type="submit">Download</button>
+        <p id="review-message" class="setting-message" role="status"></p>
+      </form>
+      <a class="back" href="/">Bookmark setup</a>
     </section>
     <section id="download" hidden>
       <p id="mode" class="eyebrow">DOWNLOAD</p>

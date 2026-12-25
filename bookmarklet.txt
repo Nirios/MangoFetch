@@ -7,10 +7,15 @@ replace existing bookmarks.
 The new bookmarklets include an installation-specific key and automatically
 use the configured port. Keep the .bookmark-token file if you move the app.
 
-The new bookmarks show a floating download status box directly on YouTube.
-Replace previous bookmarks with these updated ones. A modern browser may
-request loopback network permission for YouTube on the first click.
+Replace previous bookmarks to enable multi-site support. YouTube, individual
+Vimeo and Bilibili videos, and Twitch clips can show an in-page popup. Your browser
+may ask for local network permission on these sites.
+
+On other sites, the bookmark opens the local MangoFetch page for confirmation.
+Use the link in the popup to review the request locally if it cannot connect.
+Use Paste a media link on the setup page if the browser blocks the bookmarklet.
 
 Click either bookmark on a video page to download that video alone.
 Click it on a dedicated youtube.com/playlist?list=... page to download the
-whole playlist in the chosen format.
+whole playlist in the chosen format. For other sites, select Allow a playlist
+or collection on the review page to download multiple items.
